@@ -9,9 +9,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.VpnService
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -26,9 +29,13 @@ class MainActivity : Activity() {
     private lateinit var allowedSummaryText: TextView
     private lateinit var toggleBtn: Button
     private lateinit var timerBtn: Button
+    private lateinit var systemAppsBtn: Button
+    private lateinit var searchInput: EditText
     private lateinit var appsContainer: LinearLayout
 
-    private var installedUserApps: List<ApplicationInfo> = emptyList()
+    private var allLoadedApps: List<ApplicationInfo> = emptyList()
+    private var showSystemApps = false
+    private var searchQuery = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,7 +94,6 @@ class MainActivity : Activity() {
         }
         root.addView(toggleBtn)
 
-        // أزرار التحكم السريع بالمسموح والمؤقت
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 20, 0, 10)
@@ -128,11 +134,11 @@ class MainActivity : Activity() {
 
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 18)
+            setPadding(0, 0, 0, 14)
         }
 
-        val allowAllBtn = Button(this).apply {
-            text = "سماح للكل"
+        systemAppsBtn = Button(this).apply {
+            text = "تطبيقات النظام: مغلق"
             textSize = 13f
             setTextColor(Color.parseColor("#E0E0E0"))
             background = roundedBg("#242424", 16f)
@@ -140,13 +146,12 @@ class MainActivity : Activity() {
                 setMargins(0, 0, 10, 0)
             }
             setOnClickListener {
-                manager.allowAll(installedUserApps.map { it.packageName })
+                showSystemApps = !showSystemApps
+                systemAppsBtn.text = if (showSystemApps) "تطبيقات النظام: مفتوح" else "تطبيقات النظام: مغلق"
                 renderAppsList()
-                refreshAllUI()
-                if (FirewallVpnService.isRunning) refreshFirewall()
             }
         }
-        row2.addView(allowAllBtn)
+        row2.addView(systemAppsBtn)
 
         val blockAllBtn = Button(this).apply {
             text = "حجب الكل"
@@ -165,6 +170,24 @@ class MainActivity : Activity() {
         }
         row2.addView(blockAllBtn)
         root.addView(row2)
+
+        searchInput = EditText(this).apply {
+            hint = "ابحث عن تطبيق (مثال: YouTube أو واتساب)..."
+            setHintTextColor(Color.parseColor("#7A7A7A"))
+            setTextColor(Color.parseColor("#E0E0E0"))
+            textSize = 14f
+            background = roundedBg("#1C1C1C", 16f)
+            setPadding(24, 18, 24, 18)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    searchQuery = s?.toString()?.trim()?.lowercase() ?: ""
+                    renderAppsList()
+                }
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            })
+        }
+        root.addView(searchInput)
 
         val scrollView = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -185,12 +208,8 @@ class MainActivity : Activity() {
 
     private fun loadInstalledApps() {
         val pm = packageManager
-        val allowed = manager.getAllowedPackages()
-        installedUserApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            .filter { app ->
-                val isUserApp = (app.flags and ApplicationInfo.FLAG_SYSTEM) == 0
-                (isUserApp || allowed.contains(app.packageName)) && app.packageName != packageName
-            }
+        allLoadedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            .filter { it.packageName != packageName }
             .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
 
         renderAppsList()
@@ -201,12 +220,22 @@ class MainActivity : Activity() {
         val pm = packageManager
         val allowed = manager.getAllowedPackages()
 
-        val allowedApps = installedUserApps.filter { allowed.contains(it.packageName) }
-        val blockedApps = installedUserApps.filter { !allowed.contains(it.packageName) }
+        val filtered = allLoadedApps.filter { app ->
+            val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val matchesSystemFilter = showSystemApps || !isSystem || allowed.contains(app.packageName)
+            val label = pm.getApplicationLabel(app).toString().lowercase()
+            val matchesSearch = searchQuery.isEmpty() ||
+                label.contains(searchQuery) ||
+                app.packageName.lowercase().contains(searchQuery)
+            matchesSystemFilter && matchesSearch
+        }
+
+        val allowedApps = filtered.filter { allowed.contains(it.packageName) }
+        val blockedApps = filtered.filter { !allowed.contains(it.packageName) }
 
         addSectionHeader("المسموح لهم بالإنترنت (${allowedApps.size})")
         if (allowedApps.isEmpty()) {
-            addEmptyHint("لا يوجد أي تطبيق مسموح حالياً (الكل محجوب)")
+            addEmptyHint("لا يوجد تطبيق مسموح ضمن التصفية الحالية")
         } else {
             allowedApps.forEach { addAppRow(pm, it, isAllowedInitial = true) }
         }
